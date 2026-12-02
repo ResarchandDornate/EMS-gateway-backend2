@@ -1,7 +1,7 @@
 """Command authorization matrix (CG-26) — who may send which command type."""
 import pytest
 
-from src.commands.service import COMMAND_TYPES, effective_role, may_send
+from src.commands.service import COMMAND_TYPES, effective_role, may_send, stamped_role
 
 _OPERATOR_OK = {"pair_zero_power", "pair_safe_stop", "pair_abort", "safe_stop_all", "automation_disable"}
 
@@ -41,3 +41,16 @@ def test_unknown_type_always_refused():
 
 def test_no_command_role_refused():
     assert may_send(None, "safe_stop_all") is False
+
+
+def test_stamped_role_passthrough_when_unmapped():
+    assert stamped_role("org_admin", "gw-a", {}) == "org_admin"
+    assert stamped_role("site_operator", "gw-a", {"gw-b": {"org_admin": "admin"}}) == "site_operator"
+
+
+def test_stamped_role_maps_only_its_own_gateway():
+    m = {"gw-kalpa": {"super_admin": "internal_admin", "org_admin": "admin", "site_operator": "admin"}}
+    assert stamped_role("org_admin", "gw-kalpa", m) == "admin"
+    assert stamped_role("super_admin", "gw-kalpa", m) == "internal_admin"
+    assert stamped_role("org_admin", "gw-cleanhedge", m) == "org_admin"
+    assert stamped_role("super_admin", "gw-kalpa", {"gw-kalpa": {"org_admin": "admin"}}) == "super_admin"

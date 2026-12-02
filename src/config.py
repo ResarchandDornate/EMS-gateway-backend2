@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     redis_url: str
     jwt_secret: str
 
+    # Per-gateway command role vocabulary. A gateway whose validator authorizes a
+    # different role string than central's RBAC (super_admin/org_admin/site_operator)
+    # gets a mapping, keyed by gateway UUID, from central role -> that gateway's role.
+    # A gateway with no entry passes the central role through unchanged, so gateways
+    # never affect one another. JSON env, e.g.
+    #   {"<gateway-uuid>": {"org_admin": "admin", "site_operator": "admin"}}
+    command_role_map: dict[str, dict[str, str]] = Field(default_factory=dict)
+
     # --- CORS (browser frontend). Bearer auth lives in the Authorization header, so
     # cookies/credentials are NOT needed: allow_credentials stays False and wildcard is
     # forbidden outside dev. Origins are comma-separated env strings, configured per env;

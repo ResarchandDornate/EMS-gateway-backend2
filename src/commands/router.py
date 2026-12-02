@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth.router import get_current_user
 from src.commands import service
 from src.commands.schemas import CommandOut, CreateCommandIn, PendingBatch
+from src.config import get_settings
 from src.database import get_session
 from src.gateway.dependencies import get_current_gateway
 from src.rbac.service import get_gateway_site, get_user_roles, get_user_sites
@@ -29,10 +30,13 @@ async def create_command(body: CreateCommandIn, user=Depends(get_current_user),
     if role is None or not service.may_send(role, body.command_type):
         raise HTTPException(403, "This role may not send this command")
 
+    # Central authorized the send above with its own role; the command carries the role
+    # string THIS gateway's validator expects (per-gateway map, passthrough when unmapped).
+    requested_role = service.stamped_role(role, body.gateway_id, get_settings().command_role_map)
     return await service.create_command(
         session, gateway_id=body.gateway_id, organization_id=organization_id, site_id=site_id,
         command_type=body.command_type, arguments=body.arguments,
-        requires_readback=body.requires_readback, requested_by=user.id, requested_role=role,
+        requires_readback=body.requires_readback, requested_by=user.id, requested_role=requested_role,
     )
 
 

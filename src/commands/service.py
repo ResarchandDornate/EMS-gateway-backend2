@@ -56,6 +56,20 @@ def may_send(role: str, command_type: str) -> bool:
     return False
 
 
+def stamped_role(central_role: str, gateway_id, role_map: dict) -> str:
+    """The role string a command carries to its gateway. Central authorizes with its own
+    RBAC (may_send); a gateway whose validator uses a different vocabulary is mapped per
+    gateway (role_map keyed by gateway UUID). A gateway with no mapping, or a role absent
+    from its map, passes the central role through unchanged, so one gateway's mapping
+    never affects another."""
+    gw = role_map.get(str(gateway_id))
+    if isinstance(gw, dict):
+        v = gw.get(central_role)
+        if isinstance(v, str) and v:
+            return v
+    return central_role
+
+
 async def create_command(session: AsyncSession, *, gateway_id, organization_id, site_id,
                          command_type, arguments, requires_readback, requested_by,
                          requested_role) -> PendingCommandModel:
