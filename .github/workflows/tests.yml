@@ -55,7 +55,8 @@ jobs:
         #   docker compose run --rm --no-deps -v "$PWD":/work -w /work api python -m pytest
         run: |
           docker compose up -d postgres redis influxdb
-          docker compose run --rm api python -m pytest tests/integration -q
+          # tests/ is in .dockerignore, so mount the checkout to make them visible.
+          docker compose run --rm -v "$PWD":/work -w /work api python -m pytest tests/integration -q
       - name: Tear down
         if: always()
         run: docker compose down -v
