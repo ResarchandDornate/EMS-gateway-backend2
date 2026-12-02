@@ -89,6 +89,13 @@ def test_schema_allows_nullable_fields():
     S8ConfigAuditRecord(**_rec(actor_role=None, reason=None, correlation_id=None))
 
 
+def test_schema_accepts_revision_int_str_or_null():
+    # legacy gateways omit revision (null); v1.5 may send a sha-style string; int still valid.
+    assert S8ConfigAuditRecord(**_rec(revision=None)).revision is None
+    assert S8ConfigAuditRecord(**_rec(revision="a1b2c3d")).revision == "a1b2c3d"
+    assert S8ConfigAuditRecord(**_rec(revision=7)).revision == 7
+
+
 # ---- persistence ----
 
 async def test_persist_stores_and_promotes(session):
@@ -104,6 +111,16 @@ async def test_persist_stores_and_promotes(session):
     assert row.old_value == {"x": 1} and row.new_value == 90  # arbitrary JSON promoted
     assert row.occurred_at.year == 2026
     assert row.payload["reason"] == "raised ceiling for ToD window"   # full record verbatim
+
+
+async def test_persist_null_revision(session):
+    # the "4 records rejected 1-Dec" bug: a null revision must store, not bounce.
+    org, site, gw = await _mk(session)
+    env = _env(org, site, gw, records=[_rec(revision=None)])
+    d = await persist_config_audit(session, gw=gw, identity=_ident(org, site, gw), envelope=env)
+    assert d == IngestDecision.CLAIMED
+    row = (await session.execute(select(ConfigurationAuditRecordModel))).scalar_one()
+    assert row.revision is None
 
 
 async def test_same_audit_new_message_no_duplicate(session):

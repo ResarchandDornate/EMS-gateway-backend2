@@ -24,6 +24,16 @@ def test_operator_held_to_safe_subset(ctype):
     assert may_send("site_operator", ctype) is (ctype in _OPERATOR_OK)
 
 
+def test_new_kalpa_commands_are_admin_only():
+    # pair_next_step (stepwise pairing) and automation_rearm (clear a latched fault) are
+    # additive v1.5 types: admins send them, a site_operator never does.
+    for ctype in ("pair_next_step", "automation_rearm"):
+        assert ctype in COMMAND_TYPES
+        assert may_send("super_admin", ctype) is True
+        assert may_send("org_admin", ctype) is True
+        assert may_send("site_operator", ctype) is False
+
+
 def test_unknown_type_always_refused():
     for role in ("super_admin", "org_admin", "site_operator"):
         assert may_send(role, "drop_everything") is False

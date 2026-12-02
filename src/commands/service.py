@@ -25,8 +25,8 @@ RESERVE_AFTER_SECONDS = 30
 # The full downlink vocabulary. Elevated roles may send any of these.
 COMMAND_TYPES = frozenset({
     "pair_precheck", "pair_automatic_start", "pair_set_power", "pair_zero_power",
-    "pair_safe_stop", "pair_abort", "safe_stop_all", "automation_enable", "automation_disable",
-    "automation_set_schedule",
+    "pair_safe_stop", "pair_abort", "pair_next_step", "safe_stop_all", "automation_enable", "automation_disable",
+    "automation_set_schedule", "automation_rearm",
 })
 
 # The site_operator-safe subset: stops and automation-disable only.

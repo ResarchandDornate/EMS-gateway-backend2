@@ -39,7 +39,7 @@ class S8ConfigAuditRecord(BaseModel):
     setting_path: str
     old_value: Any                       # required key; any JSON incl. null
     new_value: Any                       # required key; any JSON incl. null
-    revision: int | str
+    revision: int | str | None
     reason: str | None
     correlation_id: str | None
 
