@@ -31,7 +31,7 @@ async def test_create_starts_pending_with_ttl(session):
     assert (row.expires_at_utc - row.issued_at_utc).total_seconds() == service.COMMAND_TTL_SECONDS
 
 
-async def test_poll_serves_until_a_result_arrives(session):
+async def test_poll_serves_once_then_retries_on_silence(session):
     gw = uuid.uuid4()
     row = await _create(session, gw)
 
@@ -39,7 +39,13 @@ async def test_poll_serves_until_a_result_arrives(session):
     assert [r.command_id for r in served] == [row.command_id]
     assert served[0].status == "served" and served[0].served_at_utc is not None
 
-    # at-least-once: still delivered on the next poll, no result yet
+    # a delivered command is held back, not re-served on the next poll
+    assert await service.poll_pending(session, gateway_id=gw, limit=10) == []
+
+    # ...but retried once RESERVE_AFTER_SECONDS pass with no result
+    r = await _get(session, row.command_id)
+    r.served_at_utc = datetime.now(timezone.utc) - timedelta(seconds=service.RESERVE_AFTER_SECONDS + 1)
+    await session.commit()
     again = await service.poll_pending(session, gateway_id=gw, limit=10)
     assert [r.command_id for r in again] == [row.command_id]
 
