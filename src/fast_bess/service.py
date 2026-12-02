@@ -32,11 +32,32 @@ async def latest(
     bess_id: str | None = None,
     limit: int = 200,
 ) -> list[M]:
-    """Newest record per bess_id at the site (current snapshot). DISTINCT ON is Postgres-native."""
-    stmt = select(M).where(M.site_id == site_id)
-    stmt = _narrow(stmt, gateway_id=gateway_id, source_id=source_id, bess_id=bess_id)
-    stmt = stmt.order_by(M.bess_id, M.recorded_at.desc()).distinct(M.bess_id).limit(limit)
-    return list((await session.execute(stmt)).scalars().all())
+    """Newest record per bess_id at the site (current snapshot). Loose index scan: a recursive
+    CTE walks the distinct (non-null) bess_id keys off (site_id, bess_id, recorded_at), then a
+    LATERAL seek takes each key's newest row; a final branch adds the newest null-bess_id row,
+    which DISTINCT ON would keep as its own group. A plain DISTINCT ON reads every matching
+    record first; this touches a handful of index rows per device, so the snapshot stays fast
+    as history grows. Same site hard-filter, narrowing, and result set as before."""
+    seed = _narrow(select(M.bess_id.label("bess_id")).where(M.site_id == site_id, M.bess_id.isnot(None)),
+                   gateway_id=gateway_id, source_id=source_id, bess_id=bess_id)
+    keys = seed.order_by(M.bess_id).limit(1).cte("fast_latest_keys", recursive=True)
+    nxt = _narrow(select(M.bess_id).where(M.site_id == site_id, M.bess_id.isnot(None),
+                                          M.bess_id > keys.c.bess_id),
+                  gateway_id=gateway_id, source_id=source_id, bess_id=bess_id)
+    nxt = nxt.order_by(M.bess_id).limit(1).scalar_subquery()
+    keys = keys.union_all(select(nxt.label("bess_id")).where(keys.c.bess_id.isnot(None)))
+
+    inner = _narrow(select(M).where(M.site_id == site_id, M.bess_id == keys.c.bess_id),
+                    gateway_id=gateway_id, source_id=source_id, bess_id=bess_id)
+    newest = inner.order_by(M.recorded_at.desc()).limit(1).lateral("fast_latest")
+    N = aliased(M, newest)
+    per_key = select(N).select_from(keys).join(newest, true()).where(keys.c.bess_id.isnot(None))
+    # the lone null-bess_id group (if any); narrowing by a concrete bess_id makes this empty
+    null_key = (_narrow(select(M).where(M.site_id == site_id, M.bess_id.is_(None)),
+                        gateway_id=gateway_id, source_id=source_id, bess_id=bess_id)
+                .order_by(M.recorded_at.desc()).limit(1))
+    snap = aliased(M, per_key.union_all(null_key).subquery())
+    return list((await session.execute(select(snap).limit(limit))).scalars().all())
 
 
 async def history(

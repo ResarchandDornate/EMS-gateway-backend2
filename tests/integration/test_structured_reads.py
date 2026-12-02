@@ -209,3 +209,72 @@ async def test_charge_discharge_latest_by_source_time(client, session):
     assert rows[0]["run_status"] == "running" and rows[0]["rack_soc_percent"] == 94.0
     again = await c.get("/api/v1/charge-discharge/latest", params=_p(site), headers=_auth(admin))
     assert again.json()["results"][0]["run_status"] == "running"
+
+
+async def test_cd_latest_keeps_null_pair_group(client, session):
+    # pair_id is nullable; the loose scan must keep a gateway's null-pair group (newest row),
+    # exactly as DISTINCT ON would, alongside the normal per-pair rows.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o-np"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g-np", "c-np")
+    admin = await _user(session, "org_admin", "np@o-np", org.id)
+    session.add_all([
+        _cd(gw, org, site, 0, pair_id="pair_1", run_status="running", soc=90.0,
+            sample=T0 + timedelta(minutes=2), received=T0 + timedelta(minutes=2)),
+        _cd(gw, org, site, 1, pair_id=None, run_status="idle", soc=10.0,
+            sample=T0, received=T0),                                   # null-pair, older
+        _cd(gw, org, site, 2, pair_id=None, run_status="running", soc=20.0,
+            sample=T0 + timedelta(minutes=5), received=T0 + timedelta(minutes=5)),  # null-pair, newest
+    ])
+    await session.commit()
+    r = await c.get("/api/v1/charge-discharge/latest", params=_p(site), headers=_auth(admin))
+    assert r.status_code == 200
+    rows = r.json()["results"]
+    assert len(rows) == 2                                              # pair_1 group + null group
+    nullrow = [x for x in rows if x["pair_id"] is None]
+    assert len(nullrow) == 1 and nullrow[0]["rack_soc_percent"] == 20.0   # newest of the null group
+
+
+async def test_cd_latest_run_status_filter(client, session):
+    # a run_status filter narrows which rows count as "latest" per pair, and drops pairs with no
+    # matching row -- same as the DISTINCT ON it replaces.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o-rs"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g-rs", "c-rs")
+    admin = await _user(session, "org_admin", "rs@o-rs", org.id)
+    session.add_all([
+        _cd(gw, org, site, 0, pair_id="pair_1", run_status="running", soc=80.0,
+            sample=T0 + timedelta(minutes=1), received=T0 + timedelta(minutes=1)),
+        _cd(gw, org, site, 1, pair_id="pair_1", run_status="idle", soc=40.0,
+            sample=T0 + timedelta(minutes=9), received=T0 + timedelta(minutes=9)),  # newer, wrong status
+        _cd(gw, org, site, 2, pair_id="pair_2", run_status="idle", soc=55.0,
+            sample=T0 + timedelta(minutes=3), received=T0 + timedelta(minutes=3)),
+    ])
+    await session.commit()
+    r = await c.get("/api/v1/charge-discharge/latest",
+                    params={**_p(site), "run_status": "running"}, headers=_auth(admin))
+    assert r.status_code == 200
+    rows = r.json()["results"]
+    assert [x["pair_id"] for x in rows] == ["pair_1"]                  # pair_2 has no running row
+    assert rows[0]["rack_soc_percent"] == 80.0                        # latest RUNNING, not the newer idle
+
+
+async def test_cd_latest_many_rows_per_pair(client, session):
+    # several pairs, lots of history each -> still exactly one newest row per pair, stable.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o-mq"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g-mq", "c-mq")
+    admin = await _user(session, "org_admin", "mq@o-mq", org.id)
+    recs = []
+    for pid in ("pair_1", "pair_2", "pair_3"):
+        for i in range(30):
+            recs.append(_cd(gw, org, site, len(recs), pair_id=pid, run_status="running",
+                            soc=float(i), sample=T0 + timedelta(minutes=i),
+                            received=T0 + timedelta(minutes=i)))
+    session.add_all(recs); await session.commit()
+    r = await c.get("/api/v1/charge-discharge/latest", params=_p(site), headers=_auth(admin))
+    assert r.status_code == 200
+    rows = r.json()["results"]
+    assert {x["pair_id"] for x in rows} == {"pair_1", "pair_2", "pair_3"}
+    for x in rows:
+        assert x["rack_soc_percent"] == 29.0                          # newest (minute 29) per pair

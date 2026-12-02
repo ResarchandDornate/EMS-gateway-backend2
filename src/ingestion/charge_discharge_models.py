@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, String,
+                        UniqueConstraint, text)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +23,13 @@ class ChargeDischargeRecordModel(BaseEntityModel):
     __table_args__ = (
         UniqueConstraint("gateway_id", "message_id", "record_index",
                          name="uq_chargedischarge_msg_record"),
+        # Covering index for /charge-discharge/latest: the key prefix drives the loose
+        # index scan over distinct (gateway_id, pair_id); the trailing ordered columns let
+        # each group's newest row be a single seek (no per-group sort).
+        Index("ix_chargedischarge_latest",
+              text("site_id"), text("gateway_id"), text("pair_id"),
+              text("sample_time_utc DESC NULLS LAST"),
+              text("received_at_utc DESC"), text("id DESC")),
     )
 
     gateway_id: Mapped[uuid.UUID] = mapped_column(

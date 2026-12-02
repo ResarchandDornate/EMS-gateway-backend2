@@ -189,3 +189,69 @@ async def test_payload_preserved_verbatim(client, session):
     r = await c.get(LATEST, params={"site_id": str(site.id)}, headers=_auth(admin))
     assert r.status_code == 200
     assert r.json()["results"][0]["payload"] == nested      # nested + mixed types untouched
+
+
+# ================= loose index scan: newest-per-device over bulk history =================
+async def test_latest_skipscan_many_rows_per_device(client, session):
+    # Three devices, 40 records each at distinct minutes. The snapshot must be exactly each
+    # device's newest row regardless of how much history sits behind it, and stable across polls.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o1"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g1", "c1")
+    admin = await _user(session, "org_admin", "a@o1", org.id)
+    for dev in ("D1", "D2", "D3"):
+        for i in range(40):
+            session.add(FastBessRecordModel(
+                gateway_id=gw.id, organization_id=org.id, site_id=site.id,
+                message_id=uuid.uuid4(), substream="bess_fast", record_index=i,
+                source_id="pcs1", bess_id=dev, recorded_at=T0 + timedelta(minutes=i),
+                payload={"i": i}))
+    await session.commit()
+    r = await c.get(LATEST, params={"site_id": str(site.id)}, headers=_auth(admin))
+    assert r.status_code == 200
+    by = {row["bess_id"]: row for row in r.json()["results"]}
+    assert set(by) == {"D1", "D2", "D3"}                    # one row per device, no dupes
+    for dev in ("D1", "D2", "D3"):
+        assert by[dev]["payload"] == {"i": 39}              # newest (minute 39), not an older row
+    again = await c.get(LATEST, params={"site_id": str(site.id)}, headers=_auth(admin))
+    assert {x["bess_id"]: x["payload"] for x in again.json()["results"]} == \
+           {x["bess_id"]: x["payload"] for x in r.json()["results"]}   # deterministic
+
+
+async def test_latest_keeps_null_bess_id_group(client, session):
+    # bess_id is nullable; DISTINCT ON keeps a null-bess_id group, so the loose scan must too
+    # (and still return the newest row for it) -- never silently drop it.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o1"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g1", "c1")
+    admin = await _user(session, "org_admin", "a@o1", org.id)
+    await _fb(session, gw=gw, org=org, site=site, bess_id="B1", recorded_at=T0, payload={"k": "b1"})
+    await _fb(session, gw=gw, org=org, site=site, bess_id=None, recorded_at=T0, payload={"k": "null-old"})
+    await _fb(session, gw=gw, org=org, site=site, bess_id=None,
+              recorded_at=T0 + timedelta(minutes=5), payload={"k": "null-new"})
+    r = await c.get(LATEST, params={"site_id": str(site.id)}, headers=_auth(admin))
+    assert r.status_code == 200
+    rows = r.json()["results"]
+    assert len(rows) == 2                                   # B1 group + the null group
+    null_rows = [x for x in rows if x["bess_id"] is None]
+    assert len(null_rows) == 1 and null_rows[0]["payload"] == {"k": "null-new"}   # newest of the null group
+
+
+async def test_latest_skipscan_narrow_by_source(client, session):
+    # A source_id filter must narrow the device-key walk too: devices seen only under another
+    # source do not appear, and the row returned is that source's newest for the kept device.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o1"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g1", "c1")
+    admin = await _user(session, "org_admin", "a@o1", org.id)
+    await _fb(session, gw=gw, org=org, site=site, bess_id="B1", source_id="pcs1",
+              recorded_at=T0, payload={"src": "a-old"})
+    await _fb(session, gw=gw, org=org, site=site, bess_id="B1", source_id="pcs1",
+              recorded_at=T0 + timedelta(minutes=9), payload={"src": "a-new"})
+    await _fb(session, gw=gw, org=org, site=site, bess_id="B2", source_id="pcs2",
+              recorded_at=T0 + timedelta(minutes=5), payload={"src": "b"})
+    r = await c.get(LATEST, params={"site_id": str(site.id), "source_id": "pcs1"}, headers=_auth(admin))
+    assert r.status_code == 200
+    results = r.json()["results"]
+    assert [x["bess_id"] for x in results] == ["B1"]        # B2 (other source) excluded
+    assert results[0]["payload"] == {"src": "a-new"}        # newest within the source

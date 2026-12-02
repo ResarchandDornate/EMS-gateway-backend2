@@ -9,8 +9,9 @@ import uuid
 from datetime import timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import nulls_last, select
+from sqlalchemy import nulls_last, select, true, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from src.database import get_session
 from src.telemetry.dependencies import require_site_read
@@ -337,17 +338,45 @@ async def charge_discharge_latest(gateway_id: uuid.UUID | None = Query(None),
                                   session: AsyncSession = Depends(get_session)):
     """Latest pair-status record per (gateway, pair) for the site. Optional gateway_id / pair_id /
     run_status filters. [VERIFIED]"""
-    stmt = _eqs(select(S10M).where(S10M.site_id == site_id),
-                (S10M.gateway_id, gateway_id), (S10M.pair_id, pair_id),
-                (S10M.run_status, run_status))
-    # latest by SOURCE sample time, not store time, so a late-stored/backfilled record
-    # cannot shadow a newer reading; received_at + id break ties deterministically.
-    stmt = (stmt.distinct(S10M.gateway_id, S10M.pair_id)
-                .order_by(S10M.gateway_id, S10M.pair_id,
-                          nulls_last(S10M.sample_time_utc.desc()),
-                          S10M.received_at_utc.desc(), S10M.id.desc())
-                .limit(limit))
-    rows = list((await session.execute(stmt)).scalars().all())
+    # Loose index scan (ix_chargedischarge_latest): walk the distinct (gateway, pair) keys and
+    # seek each group's newest row, instead of a DISTINCT ON that reads every record for the site.
+    # Latest is by SOURCE sample time, not store time, so a late-stored/backfilled record cannot
+    # shadow a newer reading; received_at + id break ties deterministically. pair_id is nullable,
+    # so a null-pair group is carried per gateway exactly as DISTINCT ON would keep it.
+    order = (nulls_last(S10M.sample_time_utc.desc()), S10M.received_at_utc.desc(), S10M.id.desc())
+
+    def _f(q):
+        return _eqs(q, (S10M.gateway_id, gateway_id), (S10M.pair_id, pair_id),
+                    (S10M.run_status, run_status))
+
+    gws = (_f(select(S10M.gateway_id.label("gw")).where(S10M.site_id == site_id))
+           .order_by(S10M.gateway_id).limit(1).cte("cd_gws", recursive=True))
+    gw_next = (_f(select(S10M.gateway_id).where(S10M.site_id == site_id, S10M.gateway_id > gws.c.gw))
+               .order_by(S10M.gateway_id).limit(1).scalar_subquery())
+    gws = gws.union_all(select(gw_next.label("gw")).where(gws.c.gw.isnot(None)))
+
+    keys = (_f(select(S10M.gateway_id.label("gw"), S10M.pair_id.label("pid"))
+              .where(S10M.site_id == site_id, S10M.pair_id.isnot(None)))
+            .order_by(S10M.gateway_id, S10M.pair_id).limit(1).cte("cd_latest_keys", recursive=True))
+    k_next = (_f(select(S10M.gateway_id.label("gw"), S10M.pair_id.label("pid"))
+                .where(S10M.site_id == site_id, S10M.pair_id.isnot(None),
+                       tuple_(S10M.gateway_id, S10M.pair_id) > tuple_(keys.c.gw, keys.c.pid)))
+              .order_by(S10M.gateway_id, S10M.pair_id).limit(1).lateral("cd_knext"))
+    keys = keys.union_all(select(k_next.c.gw, k_next.c.pid)
+                          .select_from(keys.join(k_next, true())).where(keys.c.gw.isnot(None)))
+
+    nn = (_f(select(S10M).where(S10M.site_id == site_id,
+                                S10M.gateway_id == keys.c.gw, S10M.pair_id == keys.c.pid))
+          .order_by(*order).limit(1).lateral("cd_nn"))
+    nn_rows = select(aliased(S10M, nn)).select_from(keys.join(nn, true())).where(keys.c.gw.isnot(None))
+    # each gateway's null-pair group (if present): gateway_id = g is an index-usable range
+    npair = (_f(select(S10M).where(S10M.site_id == site_id,
+                                   S10M.gateway_id == gws.c.gw, S10M.pair_id.is_(None)))
+             .order_by(*order).limit(1).lateral("cd_npair"))
+    np_rows = select(aliased(S10M, npair)).select_from(gws.join(npair, true())).where(gws.c.gw.isnot(None))
+
+    snap = aliased(S10M, nn_rows.union_all(np_rows).subquery())
+    rows = list((await session.execute(select(snap).limit(limit))).scalars().all())
     return _resp(site_id, rows, False, limit, 0, S.ChargeDischargeOut)
 
 
