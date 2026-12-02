@@ -41,6 +41,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Create CI .env (dummy values)
+        # .env is gitignored; docker-compose.yml requires these vars, so give CI throwaway ones.
+        run: |
+          cat > .env <<'EOF'
+          POSTGRES_PASSWORD=ci-pg-pass
+          INFLUXDB_ADMIN_PASSWORD=ci-influx-pass
+          INFLUXDB_ADMIN_TOKEN=ci-influx-token
+          JWT_SECRET=ci-secret-not-used-for-real
+          EOF
       - name: Build and run the full suite via docker compose
         # Mirrors the documented local command:
         #   docker compose run --rm --no-deps -v "$PWD":/work -w /work api python -m pytest
