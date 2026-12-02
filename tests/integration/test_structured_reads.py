@@ -13,6 +13,7 @@ from src.ingestion.alarm_models import AlarmEventRecordModel
 from src.ingestion.controller_models import ControllerStateRecordModel
 from src.ingestion.command_result_models import CommandResultRecordModel
 from src.ingestion.config_audit_models import ConfigurationAuditRecordModel
+from src.ingestion.charge_discharge_models import ChargeDischargeRecordModel
 from src.rbac.models import RoleModel, UserRoleModel, UserSiteAccessModel
 from src.rbac.service import seed_org_permissions, seed_roles_permissions
 from src.tenancy.gateways.models import GatewayModel
@@ -179,3 +180,32 @@ async def test_controller_latest_state_filter(client, session):
     r = await c.get("/api/v1/controller/history", params=_p(site, controller_state="CHARGING"), headers=_auth(admin))
     assert r.status_code == 200 and len(r.json()["results"]) == 1
     assert r.json()["results"][0]["controller_state"] == "CHARGING"
+
+
+def _cd(gw, org, site, i, *, pair_id, run_status, soc, sample, received):
+    return ChargeDischargeRecordModel(gateway_id=gw.id, organization_id=org.id, site_id=site.id,
+        message_id=uuid.uuid4(), record_index=i, pair_id=pair_id, run_status=run_status,
+        rack_soc_percent=soc, sample_time_utc=sample, received_at_utc=received,
+        payload={"pair_id": pair_id, "run_status": run_status})
+
+
+async def test_charge_discharge_latest_by_source_time(client, session):
+    # A backfilled record (old sample time, newest store time) must not shadow the newest reading.
+    c, _ = client
+    await _rbac(session); org = await _org(session, "o-cd"); site = await _site(session, org, "A")
+    gw = await _gw(session, site, "g-cd", "c-cd")
+    admin = await _user(session, "org_admin", "cd@o-cd", org.id)
+    session.add_all([
+        _cd(gw, org, site, 0, pair_id="pair_1", run_status="running", soc=94.0,
+            sample=T0 + timedelta(minutes=10), received=T0),
+        _cd(gw, org, site, 1, pair_id="pair_1", run_status="idle", soc=55.0,
+            sample=T0, received=T0 + timedelta(minutes=20)),
+    ])
+    await session.commit()
+    r = await c.get("/api/v1/charge-discharge/latest", params=_p(site), headers=_auth(admin))
+    assert r.status_code == 200
+    rows = r.json()["results"]
+    assert len(rows) == 1
+    assert rows[0]["run_status"] == "running" and rows[0]["rack_soc_percent"] == 94.0
+    again = await c.get("/api/v1/charge-discharge/latest", params=_p(site), headers=_auth(admin))
+    assert again.json()["results"][0]["run_status"] == "running"

@@ -9,7 +9,7 @@ import uuid
 from datetime import timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import nulls_last, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_session
@@ -340,8 +340,12 @@ async def charge_discharge_latest(gateway_id: uuid.UUID | None = Query(None),
     stmt = _eqs(select(S10M).where(S10M.site_id == site_id),
                 (S10M.gateway_id, gateway_id), (S10M.pair_id, pair_id),
                 (S10M.run_status, run_status))
+    # latest by SOURCE sample time, not store time, so a late-stored/backfilled record
+    # cannot shadow a newer reading; received_at + id break ties deterministically.
     stmt = (stmt.distinct(S10M.gateway_id, S10M.pair_id)
-                .order_by(S10M.gateway_id, S10M.pair_id, S10M.received_at_utc.desc())
+                .order_by(S10M.gateway_id, S10M.pair_id,
+                          nulls_last(S10M.sample_time_utc.desc()),
+                          S10M.received_at_utc.desc(), S10M.id.desc())
                 .limit(limit))
     rows = list((await session.execute(stmt)).scalars().all())
     return _resp(site_id, rows, False, limit, 0, S.ChargeDischargeOut)
