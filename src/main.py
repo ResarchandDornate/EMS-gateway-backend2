@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
@@ -23,6 +23,7 @@ from src.financials.router import router as financials_router
 from src.site_profile.router import router as site_profile_router
 from src.automation_config.router import router as automation_config_router
 from src.commands.router import router as commands_router
+from src.rbac.dependencies import require_gateway_read
 from src.config import get_settings, resolve_cors_origins
 from src.database import engine
 from src.influx import InfluxGateway
@@ -132,8 +133,8 @@ def create_app() -> FastAPI:
     app.include_router(gateway_router)   # mounts /api/v1/gateway/*
     app.include_router(ingest_router)    # mounts /api/v1/gateway/ingest (503 until 9b-ii)
     app.include_router(telemetry_router) # mounts /api/v1/telemetry/* (read-only; ungated)
-    app.include_router(fast_bess_router) # mounts /api/v1/bess/fast/* (S1 reads; PostgreSQL)
-    app.include_router(structured_reads_router) # S3-S9 reads (health/alarms/controller/solis/edge-ai/config-audit/commands)
+    app.include_router(fast_bess_router, dependencies=[Depends(require_gateway_read)]) # mounts /api/v1/bess/fast/* (S1 reads; PostgreSQL)
+    app.include_router(structured_reads_router, dependencies=[Depends(require_gateway_read)]) # S3-S9 reads (health/alarms/controller/solis/edge-ai/config-audit/commands)
     app.include_router(monitor_router)   # mounts /api/v1/monitor/* (read-only dashboard aggregates)
     app.include_router(financials_router) # mounts /api/v1/financials/* (revenue tariff config + ToD templates)
     app.include_router(site_profile_router) # mounts /api/v1/site-profiles/* (super-admin site registration)

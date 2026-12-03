@@ -9,7 +9,7 @@ from src.commands.schemas import CommandOut, CreateCommandIn, PendingBatch
 from src.config import get_settings
 from src.database import get_session
 from src.gateway.dependencies import get_current_gateway
-from src.rbac.service import get_gateway_site, get_user_roles, get_user_sites
+from src.rbac.service import get_gateway_site, get_user_gateways, get_user_roles, get_user_sites
 
 router = APIRouter(prefix="/api/v1/commands", tags=["commands"])
 
@@ -25,6 +25,9 @@ async def create_command(body: CreateCommandIn, user=Depends(get_current_user),
     sites = await get_user_sites(session, user)                 # None = super_admin (all sites)
     if sites is not None and site_id not in sites:
         raise HTTPException(403, "Site access denied")
+    gateways = await get_user_gateways(session, user)           # None = no gateway restriction
+    if gateways is not None and body.gateway_id not in gateways:
+        raise HTTPException(403, "Gateway access denied")
 
     role = service.effective_role(await get_user_roles(session, user.id))
     if role is None or not service.may_send(role, body.command_type):

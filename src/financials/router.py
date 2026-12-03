@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth.router import get_current_user
+from src.rbac.dependencies import require_gateway_read
 from src.database import get_session
 from src.financials.repository import RevenueConfigRepository
 from src.financials.models import RevenueConfigModel
@@ -39,6 +40,7 @@ async def tariff_templates(_user=Depends(get_current_user)):
 async def get_revenue_config(
     gateway_id: uuid.UUID = Query(...),
     _user=Depends(get_current_user),
+    _gw=Depends(require_gateway_read),
     session: AsyncSession = Depends(get_session),
 ):
     """The site's saved tariff, or null when nobody has filled it in yet."""
@@ -51,6 +53,7 @@ async def save_revenue_config(
     body: RevenueConfig,
     gateway_id: uuid.UUID = Query(...),
     user=Depends(get_current_user),
+    _gw=Depends(require_gateway_read),
     session: AsyncSession = Depends(get_session),
 ):
     """Save the site's tariff, stamped with who saved it. Shared by everyone on
