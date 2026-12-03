@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.rbac.models import (OrganizationPermissionModel, PermissionModel,RoleModel, RolePermissionModel)
 from src.rbac.permissions import (DEFAULT_ORG_PERMISSION_ALLOWED, PERMISSIONS, ROLE_PERMISSIONS, ROLES)
 from src.tenancy.organizations.models import OrganizationModel
-from src.rbac.models import UserRoleModel, UserSiteAccessModel
+from src.rbac.models import UserRoleModel, UserSiteAccessModel, UserGatewayAccessModel
 from src.tenancy.gateways.models import GatewayModel
 from src.tenancy.sites.models import SiteModel
 
@@ -118,3 +118,19 @@ async def get_user_sites(session, user):
         select(UserSiteAccessModel.site_id).where(UserSiteAccessModel.user_id == user.id)
     )
     return set(result.scalars())
+
+
+async def get_user_gateways(session, user):
+    """Gateway ids a user is restricted to, or None for no gateway-level restriction.
+
+    super_admin -> None (unrestricted). A user WITH explicit user_gateway_access rows is
+    limited to those gateways. A user with NO rows -> None, so existing accounts keep their
+    current site-level scope untouched: gateway isolation is opt-in per user."""
+    roles = await get_user_roles(session, user.id)
+    if "super_admin" in roles:
+        return None
+    result = await session.execute(
+        select(UserGatewayAccessModel.gateway_id).where(UserGatewayAccessModel.user_id == user.id)
+    )
+    gateways = set(result.scalars())
+    return gateways or None

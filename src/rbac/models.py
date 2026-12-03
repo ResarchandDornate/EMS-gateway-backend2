@@ -61,3 +61,13 @@ class UserSiteAccessModel(Base):
     site_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
     )
+
+
+class UserGatewayAccessModel(Base):
+    __tablename__ = "user_gateway_access"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    gateway_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("gateways.id", ondelete="CASCADE"), primary_key=True
+    )
