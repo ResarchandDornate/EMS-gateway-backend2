@@ -24,6 +24,7 @@ from src.site_profile.router import router as site_profile_router
 from src.automation_config.router import router as automation_config_router
 from src.commands.router import router as commands_router
 from src.rbac.dependencies import require_gateway_read
+from src.dashboard_gateways.router import router as dashboard_gateways_router
 from src.config import get_settings, resolve_cors_origins
 from src.database import engine
 from src.influx import InfluxGateway
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     app.include_router(operators_router) 
     app.include_router(gateways_router)  # mounts /api/v1/admin/sites/{site_id}/gateways
     app.include_router(gateway_router)   # mounts /api/v1/gateway/*
+    app.include_router(dashboard_gateways_router)  # GET /api/v1/gateways (dashboard picker, per-user scope)
     app.include_router(ingest_router)    # mounts /api/v1/gateway/ingest (503 until 9b-ii)
     app.include_router(telemetry_router) # mounts /api/v1/telemetry/* (read-only; ungated)
     app.include_router(fast_bess_router, dependencies=[Depends(require_gateway_read)]) # mounts /api/v1/bess/fast/* (S1 reads; PostgreSQL)
